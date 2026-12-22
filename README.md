@@ -7,6 +7,7 @@ across it.
 | Shortcut | What it does |
 | --- | --- |
 | <kbd>Super</kbd>+<kbd>C</kbd> | Zoom out to the whole canvas, or land back in |
+| hold <kbd>Super</kbd>+<kbd>\\</kbd> | Peek: zoom out a little, drag to pan fast, let go of <kbd>Super</kbd> to land on the highlighted window |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+arrows | Pan to the nearest window in that direction and focus it |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+arrows | Pan the view by half a screen |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Home</kbd> | Pan back to where the canvas started |
@@ -20,6 +21,13 @@ When you're zoomed out:
 - click a window to fly to it
 - <kbd>Esc</kbd>, <kbd>Enter</kbd> or <kbd>Super</kbd>+<kbd>C</kbd> land on the
   spot in the outlined frame
+
+While peeking, the window nearest the middle of the screen is outlined;
+that's the one you land on and focus when you let go of <kbd>Super</kbd>.
+Dragging with the left button anywhere pans the canvas, several times faster
+than the mouse moves (`peekPanSpeed`), so a short flick crosses a lot of
+canvas. Clicking a window lands on it right away; <kbd>Esc</kbd> goes back to
+where you were.
 
 Alt+Tab, the dock and app activation still work: picking a window that is
 somewhere else on the canvas pans over to it.
@@ -67,9 +75,9 @@ programs.skylight = {
 };
 ```
 
-Options: `keybindings.<name>` (`toggle-canvas`, `go-home`, `focus-{left,right,up,down}`,
+Options: `keybindings.<name>` (`toggle-canvas`, `peek`, `go-home`, `focus-{left,right,up,down}`,
 `pan-{left,right,up,down}`), `panStep`, `centerFocused`, `followFocus`,
-`animationDuration`, `showGrid`. Anything left unset keeps the default from
+`animationDuration`, `showGrid`, `peekZoom`, `peekPanSpeed`. Anything left unset keeps the default from
 the GSettings schema.
 
 Without Nix, copy `extension/` to

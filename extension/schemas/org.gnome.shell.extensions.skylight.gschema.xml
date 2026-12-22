@@ -6,6 +6,11 @@
       <summary>Zoom out to the canvas, or back in</summary>
     </key>
 
+    <key name="peek" type="as">
+      <default><![CDATA[['<Super>backslash']]]></default>
+      <summary>Hold to peek: zoom out a little, drag to pan, let go to land on the highlighted window</summary>
+    </key>
+
     <key name="focus-left" type="as">
       <default><![CDATA[['<Super><Control>Left']]]></default>
       <summary>Pan to the nearest window on the left and focus it</summary>
@@ -66,6 +71,18 @@
       <range min="0" max="2000"/>
       <default>380</default>
       <summary>Pan and zoom animation length in milliseconds</summary>
+    </key>
+
+    <key name="peek-zoom" type="d">
+      <range min="0.05" max="1.0"/>
+      <default>0.5</default>
+      <summary>How far peek zooms out (1 is 100 %)</summary>
+    </key>
+
+    <key name="peek-pan-speed" type="d">
+      <range min="1.0" max="20.0"/>
+      <default>3.0</default>
+      <summary>How fast dragging pans while peeking, as a multiple of the mouse movement</summary>
     </key>
 
     <key name="show-grid" type="b">

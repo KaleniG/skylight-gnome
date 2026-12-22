@@ -1,6 +1,8 @@
 // Skylight: GNOME as an infinite canvas.
 //
 //   Super+C                   zoom out to the whole canvas / land back in
+//   hold Super+\              peek: zoom out a little, drag to pan fast, let
+//                             go of Super to land on the highlighted window
 //   Super+Ctrl+arrows         pan to the next window in that direction
 //   Super+Ctrl+Shift+arrows   pan the view by half a screen
 //   Super+Ctrl+Home           pan back to where the canvas started
@@ -45,6 +47,19 @@ const DBUS_IFACE = `
 // so closing a window doesn't slide the canvas to the next one.
 const FOLLOW_BELOW_SHARE = 0.6;
 
+// The highest modifier bit of a shortcut, like GNOME's own Alt+Tab: the one
+// whose release ends a held shortcut.
+function primaryModifier(mask) {
+    if (!mask)
+        return 0;
+    let primary = 1;
+    while (mask > 1) {
+        mask >>= 1;
+        primary <<= 1;
+    }
+    return primary;
+}
+
 const BUTTON_MASK = Clutter.ModifierType.BUTTON1_MASK |
     Clutter.ModifierType.BUTTON2_MASK | Clutter.ModifierType.BUTTON3_MASK;
 
@@ -56,13 +71,16 @@ export default class SkylightExtension extends Extension {
         this._canvas.enable();
 
         this._scene = null;
-        this._mode = null; // null | 'pan' | 'canvas' | 'landing'
+        this._mode = null; // null | 'pan' | 'canvas' | 'peek' | 'landing'
+        this._peekMask = 0;
         this._grab = null;
         this._targetCam = null;
         this._keybindings = [];
 
         const everywhere = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP;
         this._bind('toggle-canvas', everywhere, () => this.toggle());
+        this._bind('peek', Shell.ActionMode.NORMAL, (...args) =>
+            this.peek(args.find(a => a instanceof Meta.KeyBinding) ?? null));
         for (const dir of Object.keys(DIRECTIONS)) {
             this._bind(`focus-${dir}`, Shell.ActionMode.NORMAL, () => this.focus(dir));
             this._bind(`pan-${dir}`, Shell.ActionMode.NORMAL, () => {
@@ -131,6 +149,11 @@ export default class SkylightExtension extends Extension {
         return this._settings.get_int('animation-duration');
     }
 
+    // Zoomed out, or on the way in: the camera belongs to the scene.
+    get _zoomed() {
+        return this._mode === 'canvas' || this._mode === 'peek' || this._mode === 'landing';
+    }
+
     // ---- canvas mode (zoomed out) -----------------------------------------
 
     toggle() {
@@ -177,6 +200,53 @@ export default class SkylightExtension extends Extension {
         this._land(view, null);
     }
 
+    // ---- peek (held shortcut) ----------------------------------------------
+
+    peek(binding = null) {
+        if (this._zoomed || Main.overview.visible || Main.sessionMode.isLocked)
+            return;
+
+        this._closeScene();
+        const ws = this._ws;
+        const startCam = this._canvas.cam(ws);
+        const scene = new Scene(this._canvas, ws, startCam, {
+            interactive: true,
+            peek: true,
+            showGrid: this._settings.get_boolean('show-grid'),
+            panGain: this._settings.get_double('peek-pan-speed'),
+        });
+        scene.onActivate = win => this._landOn(win);
+        scene.onExit = () => this._endPeek();
+        scene.onCancel = () => this._land(scene.viewOf(startCam), null);
+        scene.onKeyRelease = () => this._checkPeekHeld();
+        if (!this._showScene(scene, Shell.ActionMode.POPUP))
+            return;
+        scene.grab_key_focus();
+        this._mode = 'peek';
+        this._peekMask = binding ? primaryModifier(binding.get_mask()) : 0;
+        scene.animateTo({...scene.view, z: this._settings.get_double('peek-zoom')}, this._duration);
+        // The shortcut may have been let go before the grab started.
+        this._checkPeekHeld();
+    }
+
+    _checkPeekHeld() {
+        if (this._mode !== 'peek' || !this._peekMask)
+            return;
+        const [, , mods] = global.get_pointer();
+        if (!(mods & this._peekMask))
+            this._endPeek();
+    }
+
+    _endPeek() {
+        if (this._mode !== 'peek')
+            return;
+        const win = this._scene.nearestTile();
+        if (win)
+            this._landOn(win);
+        else
+            this._land({...this._scene.view, z: 1}, null);
+    }
+
     _landOn(win) {
         const ws = this._ws;
         // Center on it, even if centering is off for keyboard jumps: you
@@ -200,7 +270,7 @@ export default class SkylightExtension extends Extension {
     // ---- panning (at 100 %) -----------------------------------------------
 
     pan(fx, fy) {
-        if (this._mode === 'canvas' || this._mode === 'landing')
+        if (this._zoomed)
             return;
         const ws = this._ws;
         const base = this._mode === 'pan' ? this._targetCam : this._canvas.cam(ws);
@@ -209,7 +279,7 @@ export default class SkylightExtension extends Extension {
     }
 
     focus(dir) {
-        if (this._mode === 'canvas' || this._mode === 'landing')
+        if (this._zoomed)
             return;
         const ws = this._ws;
         const focused = global.display.focus_window;
@@ -228,7 +298,7 @@ export default class SkylightExtension extends Extension {
     }
 
     panTo(cam, win = null) {
-        if (this._mode === 'canvas' || this._mode === 'landing' || Main.sessionMode.isLocked)
+        if (this._zoomed || Main.sessionMode.isLocked)
             return;
         if (Main.overview.visible)
             Main.overview.hide();
@@ -269,7 +339,7 @@ export default class SkylightExtension extends Extension {
             });
             return;
         }
-        if (this._mode === 'canvas' || this._mode === 'landing')
+        if (this._zoomed)
             return;
 
         const cam = this._mode === 'pan' ? this._targetCam : this._canvas.cam(ws);
@@ -329,6 +399,7 @@ export default class SkylightExtension extends Extension {
             this._canvas.setCam(scene._ws, scene.camOf());
         this._scene = null;
         this._mode = null;
+        this._peekMask = 0;
         this._targetCam = null;
         if (this._grab) {
             Main.popModal(this._grab);

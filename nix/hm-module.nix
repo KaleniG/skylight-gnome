@@ -6,7 +6,7 @@ let
   inherit (lib) mkOption types;
 
   dirs = [ "left" "right" "up" "down" ];
-  keyNames = [ "toggle-canvas" "go-home" ] ++ map (d: "focus-${d}") dirs ++ map (d: "pan-${d}") dirs;
+  keyNames = [ "toggle-canvas" "peek" "go-home" ] ++ map (d: "focus-${d}") dirs ++ map (d: "pan-${d}") dirs;
   opt = type: description: mkOption { type = types.nullOr type; default = null; inherit description; };
 in
 {
@@ -29,7 +29,7 @@ in
       };
       description = ''
         Shortcuts to change, by name: ${lib.concatStringsSep ", " keyNames}.
-        [ ] turns one off. Defaults: Super+C, Super+Ctrl+arrows (focus-*),
+        [ ] turns one off. Defaults: Super+C, Super+\ (peek, held), Super+Ctrl+arrows (focus-*),
         Super+Ctrl+Shift+arrows (pan-*), Super+Ctrl+Home (go-home).
       '';
     };
@@ -39,6 +39,8 @@ in
     followFocus = opt types.bool "Pan to a mostly hidden window when it is activated (Alt+Tab, dock). Default true.";
     animationDuration = opt types.ints.unsigned "Pan and zoom animation length in milliseconds. Default 380.";
     showGrid = opt types.bool "Dot grid on the zoomed-out canvas. Default true.";
+    peekZoom = opt types.float "How far peek zooms out, 0.05 to 1 (1 is 100 %). Default 0.5.";
+    peekPanSpeed = opt types.float "How fast dragging pans while peeking, as a multiple of the mouse movement (1 to 20). Default 3.";
   };
 
   config = lib.mkIf cfg.enable {
@@ -61,6 +63,8 @@ in
         follow-focus = cfg.followFocus;
         animation-duration = cfg.animationDuration;
         show-grid = cfg.showGrid;
+        peek-zoom = cfg.peekZoom;
+        peek-pan-speed = cfg.peekPanSpeed;
       };
     };
   };

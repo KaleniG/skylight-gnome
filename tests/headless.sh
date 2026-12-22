@@ -85,6 +85,9 @@ keys() {
   for ((i = $# ; i > 0 ; i--)); do js+="kb.notify_keyval(t(), Clutter.KEY_${!i}, Clutter.KeyState.RELEASED);"; done
   ev "$js" >/dev/null
 }
+# kdown KEY / kup KEY → press or release one key, for holding shortcuts
+kdown() { ev "$INPUT_JS kb.notify_keyval(t(), Clutter.KEY_$1, Clutter.KeyState.PRESSED);" >/dev/null; }
+kup() { ev "$INPUT_JS kb.notify_keyval(t(), Clutter.KEY_$1, Clutter.KeyState.RELEASED);" >/dev/null; }
 move() { ev "$INPUT_JS ptr.notify_absolute_motion(t(), $1, $2);" >/dev/null; }
 press() { ev "$INPUT_JS ptr.notify_button(t(), ${1:-1}, Clutter.ButtonState.PRESSED);" >/dev/null; }
 release() { ev "$INPUT_JS ptr.notify_button(t(), ${1:-1}, Clutter.ButtonState.RELEASED);" >/dev/null; }
@@ -120,6 +123,13 @@ for ((i = 0 ; i < 150 ; i++)); do
   sleep 0.2
 done
 ev 'Main.extensionManager.lookup("'"$uuid"'")?.state' || true
+# The virtual pointer's first absolute moves can land at y = 0: move it until
+# it really is where it was sent.
+for ((i = 0 ; i < 20 ; i++)); do
+  move 5 5
+  sleep 0.05
+  [[ $(ev 'global.get_pointer().slice(0, 2).join(" ")') == "(true, '5 5')" ]] && break
+done
 
 # shellcheck source=/dev/null
 source "$scenario"

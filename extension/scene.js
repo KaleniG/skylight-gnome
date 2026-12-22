@@ -4,7 +4,10 @@
 //  - pan mode (not interactive): a short slide at 100 % while the camera
 //    moves, so windows glide instead of jumping;
 //  - canvas mode (interactive): zoomed out, with drag-to-pan, zoom, window
-//    dragging and click-to-open.
+//    dragging and click-to-open;
+//  - peek (interactive, `peek: true`): zoomed out a little while a shortcut is
+//    held; dragging anywhere pans fast, and the window nearest the middle of
+//    the screen is the one you land on when you let go.
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
@@ -37,7 +40,7 @@ export const Scene = GObject.registerClass({
             0, 1, 0),
     },
 }, class SkylightScene extends St.Widget {
-    constructor(canvas, workspace, cam, {interactive = false, showGrid = true} = {}) {
+    constructor(canvas, workspace, cam, {interactive = false, showGrid = true, peek = false, panGain = 1} = {}) {
         const {width, height} = global.stage;
         super({
             style_class: 'skylight-scene',
@@ -51,6 +54,8 @@ export const Scene = GObject.registerClass({
         this._ws = workspace;
         this._interactive = interactive; // takes input
         this._chrome = interactive; // shade, grid, landing frame
+        this._peek = peek;
+        this._panGain = panGain; // screen px the view moves per px dragged
         this._center = {x: width / 2, y: height / 2};
         this.view = {x: cam.x + width / 2, y: cam.y + height / 2, z: 1};
         this._progress = 0;
@@ -61,6 +66,8 @@ export const Scene = GObject.registerClass({
         this._pinchZoom = null;
         this.onActivate = null; // (rootWindow) a window was clicked
         this.onExit = null; // Escape / Enter
+        this.onCancel = null; // Escape, when set
+        this.onKeyRelease = null; // (event)
 
         this._bgGroup = new Meta.BackgroundGroup();
         this.add_child(this._bgGroup);
@@ -96,8 +103,10 @@ export const Scene = GObject.registerClass({
         if (interactive) {
             this._hint = new St.Label({
                 style_class: 'skylight-hint',
-                text: 'Drag to pan  ·  Scroll or pinch to zoom  ·  Drag a window to move it  ·  ' +
-                    'Click a window to go there  ·  Esc to land here',
+                text: peek
+                    ? 'Drag to pan  ·  Let go of the shortcut to go to the highlighted window  ·  Esc to cancel'
+                    : 'Drag to pan  ·  Scroll or pinch to zoom  ·  Drag a window to move it  ·  ' +
+                      'Click a window to go there  ·  Esc to land here',
                 opacity: 0,
                 x_expand: true,
                 y_expand: true,
@@ -331,7 +340,7 @@ export const Scene = GObject.registerClass({
 
         // Where the screen will be when you land.
         const {width: W, height: H} = this;
-        this._viewport.visible = this._interactive && z < 0.98;
+        this._viewport.visible = this._interactive && !this._peek && z < 0.98;
         this._viewport.opacity = alpha;
         this._viewport.set_position(Math.round(this._center.x - W / 2 * z),
             Math.round(this._center.y - H / 2 * z));
@@ -369,21 +378,53 @@ export const Scene = GObject.registerClass({
         return null;
     }
 
+    // Peek: the tile nearest the middle of the screen. One the middle is
+    // inside wins outright (the topmost, if several); otherwise the one whose
+    // edge is closest.
+    nearestTile() {
+        const {x, y} = this.view;
+        let best = null, bestDist = Infinity;
+        for (let i = this._records.length - 1; i >= 0; i--) {
+            const rec = this._records[i];
+            if (rec.win !== rec.root)
+                continue;
+            const r = this._frameWorld(rec);
+            const dx = Math.max(r.x - x, 0, x - (r.x + r.width));
+            const dy = Math.max(r.y - y, 0, y - (r.y + r.height));
+            const dist = Math.hypot(dx, dy);
+            if (dist < bestDist) {
+                best = rec;
+                bestDist = dist;
+            }
+        }
+        return best?.root ?? null;
+    }
+
     _updateHover() {
-        if (!this._interactive)
+        // (Not before it's on the stage: the label can't be measured yet.)
+        if (!this._interactive || !this.get_stage())
             return;
         const panning = this._drag?.moved && !this._drag.rec;
-        const rec = this._drag?.rec ??
-            (this._pointer && !panning && !this.animating ? this._pick(this._pointer.x, this._pointer.y) : null);
+        let rec;
+        if (this._peek) {
+            const root = this.nearestTile();
+            rec = root ? this._records.find(r => r.win === root) : null;
+        } else {
+            rec = this._drag?.rec ??
+                (this._pointer && !panning && !this.animating ? this._pick(this._pointer.x, this._pointer.y) : null);
+        }
+
+        if (this._drag?.moved)
+            this.set_cursor_type(Clutter.CursorType.GRABBING);
+        else
+            this.set_cursor_type(rec && !this._peek ? Clutter.CursorType.POINTER : Clutter.CursorType.DEFAULT);
 
         if (!rec) {
             this._hover.hide();
             this._label.hide();
-            this.set_cursor_type(panning ? Clutter.CursorType.GRABBING : Clutter.CursorType.DEFAULT);
             return;
         }
 
-        this.set_cursor_type(this._drag?.moved ? Clutter.CursorType.GRABBING : Clutter.CursorType.POINTER);
         const root = this._records.find(r => r.win === rec.root) ?? rec;
         const r = this._frameWorld(root);
         const [x1, y1] = this._toScreen(r.x, r.y);
@@ -420,6 +461,9 @@ export const Scene = GObject.registerClass({
             return this._onPinch(event);
         case Clutter.EventType.KEY_PRESS:
             return this._onKey(event);
+        case Clutter.EventType.KEY_RELEASE:
+            this.onKeyRelease?.(event);
+            return Clutter.EVENT_STOP;
         }
         return Clutter.EVENT_PROPAGATE;
     }
@@ -430,9 +474,11 @@ export const Scene = GObject.registerClass({
             return Clutter.EVENT_STOP;
         this.stopAnimation();
         const [sx, sy] = event.get_coords();
-        const rec = button === 1 ? this._pick(sx, sy) : null;
+        const hit = button === 1 ? this._pick(sx, sy) : null;
+        // Peek never moves windows: any drag pans.
+        const rec = this._peek ? null : hit;
         const start = rec ? this._canvas.world(rec.root) : null;
-        this._drag = {button, sx, sy, view: {...this.view}, rec, start, moved: false};
+        this._drag = {button, sx, sy, view: {...this.view}, hit, rec, start, moved: false};
         if (rec)
             this._raise(rec.root);
         return Clutter.EVENT_STOP;
@@ -453,8 +499,8 @@ export const Scene = GObject.registerClass({
             if (d.rec) {
                 this._canvas.setWorld(d.rec.root, d.start.x + dx / z, d.start.y + dy / z);
             } else {
-                this.view.x = d.view.x - dx / z;
-                this.view.y = d.view.y - dy / z;
+                this.view.x = d.view.x - dx * this._panGain / z;
+                this.view.y = d.view.y - dy * this._panGain / z;
             }
             this._update();
             return Clutter.EVENT_STOP;
@@ -466,8 +512,8 @@ export const Scene = GObject.registerClass({
     _onRelease(event) {
         const d = this._drag;
         this._drag = null;
-        if (d && !d.moved && d.rec && event.get_button() === 1)
-            this.onActivate?.(d.rec.root);
+        if (d && !d.moved && d.hit && event.get_button() === 1)
+            this.onActivate?.(d.hit.root);
         this._updateHover();
         return Clutter.EVENT_STOP;
     }
@@ -542,6 +588,8 @@ export const Scene = GObject.registerClass({
 
         switch (sym) {
         case Clutter.KEY_Escape:
+            (this.onCancel ?? this.onExit)?.();
+            break;
         case Clutter.KEY_Return:
         case Clutter.KEY_KP_Enter:
         case Clutter.KEY_space:
