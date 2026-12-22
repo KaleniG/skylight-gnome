@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Drive Skylight from the command line, scripts or custom shortcuts.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: skylight COMMAND
+
+  toggle            zoom out to the canvas, or land back in
+  open | close      zoom out / land back in
+  left | right | up | down
+                    pan to the next window that way and focus it
+  pan DX DY         pan by DX, DY screens (e.g. pan 0.5 0, pan 0 -1)
+  home              pan back to where the canvas started
+  state             print the canvas as JSON
+EOF
+}
+
+call() {
+  gdbus call --session --dest org.gnome.Shell \
+    --object-path /io/github/kalenig/Skylight \
+    --method "io.github.kalenig.Skylight.$1" "${@:2}" >/dev/null
+}
+
+case "${1:-}" in
+  toggle) call Toggle ;;
+  open) call Open ;;
+  close) call Close ;;
+  left | right | up | down) call Focus "$1" ;;
+  pan)
+    [[ $# -eq 3 ]] || { usage >&2; exit 2; }
+    call Pan -- "$2" "$3"
+    ;;
+  home) call Home ;;
+  state)
+    out=$(gdbus call --session --dest org.gnome.Shell \
+      --object-path /io/github/kalenig/Skylight \
+      --method io.github.kalenig.Skylight.State)
+    # gdbus prints ('...',); strip the tuple around the JSON string.
+    out=${out#\(\'}
+    printf '%s\n' "${out%\',\)}"
+    ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

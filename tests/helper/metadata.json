@@ -1,0 +1,6 @@
+{
+  "uuid": "skylight-test-helper@kalenig.github.io",
+  "name": "Skylight test helper",
+  "description": "Test-only: turns on unsafe mode so the headless test can use Eval and Screenshot.",
+  "shell-version": ["49", "50", "51"]
+}

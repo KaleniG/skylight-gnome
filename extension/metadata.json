@@ -1,0 +1,10 @@
+{
+  "uuid": "skylight@kalenig.github.io",
+  "name": "Skylight",
+  "description": "Turns the desktop into an infinite canvas. Zoom out to see every window laid out on one plane, pan across it, and jump between apps with the keyboard. Windows outside the view are tucked away and come back when you pan to them.",
+  "shell-version": ["49", "50", "51"],
+  "session-modes": ["user", "unlock-dialog"],
+  "settings-schema": "org.gnome.shell.extensions.skylight",
+  "url": "https://github.com/KaleniG/skylight-gnome",
+  "version": 1
+}

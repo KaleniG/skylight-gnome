@@ -1,0 +1,33 @@
+/* Darkens the wallpaper as you zoom out, so windows stand out. */
+.skylight-shade {
+  background-color: rgba(8, 10, 14, 0.72);
+}
+
+/* Where the screen will be when you land. */
+.skylight-viewport {
+  border: 2px solid rgba(255, 255, 255, 0.5);
+  border-radius: 12px;
+}
+
+/* The window under the pointer. */
+.skylight-hover {
+  border: 3px solid -st-accent-color;
+  border-radius: 10px;
+}
+
+.skylight-label {
+  color: #fff;
+  background-color: rgba(0, 0, 0, 0.78);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-weight: bold;
+}
+
+.skylight-hint {
+  color: rgba(255, 255, 255, 0.8);
+  background-color: rgba(0, 0, 0, 0.55);
+  border-radius: 999px;
+  padding: 7px 18px;
+  margin-bottom: 28px;
+  font-size: 0.9em;
+}

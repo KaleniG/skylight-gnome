@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.skylight" path="/org/gnome/shell/extensions/skylight/">
+    <key name="toggle-canvas" type="as">
+      <default><![CDATA[['<Super>c']]]></default>
+      <summary>Zoom out to the canvas, or back in</summary>
+    </key>
+
+    <key name="focus-left" type="as">
+      <default><![CDATA[['<Super><Control>Left']]]></default>
+      <summary>Pan to the nearest window on the left and focus it</summary>
+    </key>
+    <key name="focus-right" type="as">
+      <default><![CDATA[['<Super><Control>Right']]]></default>
+      <summary>Pan to the nearest window on the right and focus it</summary>
+    </key>
+    <key name="focus-up" type="as">
+      <default><![CDATA[['<Super><Control>Up']]]></default>
+      <summary>Pan to the nearest window above and focus it</summary>
+    </key>
+    <key name="focus-down" type="as">
+      <default><![CDATA[['<Super><Control>Down']]]></default>
+      <summary>Pan to the nearest window below and focus it</summary>
+    </key>
+
+    <key name="pan-left" type="as">
+      <default><![CDATA[['<Super><Control><Shift>Left']]]></default>
+      <summary>Pan the view left</summary>
+    </key>
+    <key name="pan-right" type="as">
+      <default><![CDATA[['<Super><Control><Shift>Right']]]></default>
+      <summary>Pan the view right</summary>
+    </key>
+    <key name="pan-up" type="as">
+      <default><![CDATA[['<Super><Control><Shift>Up']]]></default>
+      <summary>Pan the view up</summary>
+    </key>
+    <key name="pan-down" type="as">
+      <default><![CDATA[['<Super><Control><Shift>Down']]]></default>
+      <summary>Pan the view down</summary>
+    </key>
+
+    <key name="go-home" type="as">
+      <default><![CDATA[['<Super><Control>Home']]]></default>
+      <summary>Pan back to where the canvas started</summary>
+    </key>
+
+    <key name="pan-step" type="d">
+      <range min="0.05" max="1.0"/>
+      <default>0.5</default>
+      <summary>How far one pan step moves, as a fraction of the screen</summary>
+    </key>
+
+    <key name="center-focused" type="b">
+      <default>true</default>
+      <summary>Center the window you jump to</summary>
+      <description>When off, the view only pans as far as needed to show the whole window.</description>
+    </key>
+
+    <key name="follow-focus" type="b">
+      <default>true</default>
+      <summary>Pan to a window when it is activated from the keyboard, the dock or Alt+Tab</summary>
+    </key>
+
+    <key name="animation-duration" type="i">
+      <range min="0" max="2000"/>
+      <default>380</default>
+      <summary>Pan and zoom animation length in milliseconds</summary>
+    </key>
+
+    <key name="show-grid" type="b">
+      <default>true</default>
+      <summary>Draw a dot grid on the zoomed-out canvas</summary>
+    </key>
+  </schema>
+</schemalist>
