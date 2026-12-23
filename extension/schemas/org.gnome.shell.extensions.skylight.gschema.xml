@@ -50,6 +50,11 @@
       <summary>Pan back to where the canvas started</summary>
     </key>
 
+    <key name="toggle-free-mode" type="as">
+      <default><![CDATA[['<Super>f']]]></default>
+      <summary>Turn free mode on or off</summary>
+    </key>
+
     <key name="pan-step" type="d">
       <range min="0.05" max="1.0"/>
       <default>0.5</default>
@@ -88,6 +93,29 @@
     <key name="show-grid" type="b">
       <default>true</default>
       <summary>Draw a dot grid on the zoomed-out canvas</summary>
+    </key>
+    <key name="arrange-on-open" type="b">
+      <default>true</default>
+      <summary>Spread out overlapping windows when the canvas opens</summary>
+      <description>The first time the zoomed-out canvas shows a window, it is moved to the nearest spot where it overlaps nothing. The window you were using stays where it is. Windows you placed on the canvas yourself are left alone.</description>
+    </key>
+
+    <key name="window-gap" type="i">
+      <range min="0" max="400"/>
+      <default>32</default>
+      <summary>Space kept between windows when Skylight moves them apart, in pixels</summary>
+    </key>
+
+    <key name="free-mode" type="b">
+      <default>false</default>
+      <summary>Free mode: use the canvas as one big desktop</summary>
+      <description>Drag or scroll empty desktop to pan freely, and nothing snaps to or centers on a window. Peeking stays where you let go instead of landing on a window.</description>
+    </key>
+
+    <key name="free-mode-overlap" type="b">
+      <default>true</default>
+      <summary>Let windows overlap in free mode</summary>
+      <description>When off, a window that is opened, moved or resized pushes the windows it covers to the nearest free spots.</description>
     </key>
   </schema>
 </schemalist>

@@ -7,7 +7,10 @@
 //    dragging and click-to-open;
 //  - peek (interactive, `peek: true`): zoomed out a little while a shortcut is
 //    held; dragging anywhere pans fast, and the window nearest the middle of
-//    the screen is the one you land on when you let go.
+//    the screen is the one you land on when you let go (in free mode, you
+//    stay where you let go: `pickNearest: false`);
+//  - free-mode drag (`dragOnly: true`): at 100 %, no chrome, the view
+//    follows a drag or scroll on empty desktop until it's let go.
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
@@ -40,11 +43,14 @@ export const Scene = GObject.registerClass({
             0, 1, 0),
     },
 }, class SkylightScene extends St.Widget {
-    constructor(canvas, workspace, cam, {interactive = false, showGrid = true, peek = false, panGain = 1} = {}) {
+    constructor(canvas, workspace, cam, {
+        interactive = false, showGrid = true, peek = false, panGain = 1,
+        pickNearest = true, dragOnly = false,
+    } = {}) {
         const {width, height} = global.stage;
         super({
             style_class: 'skylight-scene',
-            reactive: interactive,
+            reactive: interactive || dragOnly,
             width,
             height,
             clip_to_allocation: true,
@@ -52,9 +58,12 @@ export const Scene = GObject.registerClass({
 
         this._canvas = canvas;
         this._ws = workspace;
-        this._interactive = interactive; // takes input
+        this._interactive = interactive || dragOnly; // takes input
         this._chrome = interactive; // shade, grid, landing frame
         this._peek = peek;
+        this._pickNearest = peek && pickNearest;
+        this._dragOnly = dragOnly;
+        this._glide = null; // root -> {dx, dy}: offsets that shrink to 0 as an animation runs
         this._panGain = panGain; // screen px the view moves per px dragged
         this._center = {x: width / 2, y: height / 2};
         this.view = {x: cam.x + width / 2, y: cam.y + height / 2, z: 1};
@@ -68,6 +77,9 @@ export const Scene = GObject.registerClass({
         this.onExit = null; // Escape / Enter
         this.onCancel = null; // Escape, when set
         this.onKeyRelease = null; // (event)
+        this.onPanned = null; // the view moved by a scroll (dragOnly)
+        this.onTidy = null; // T: spread windows out
+        this.onWindowMoved = null; // (rootWindow) dropped after a drag
 
         this._bgGroup = new Meta.BackgroundGroup();
         this.add_child(this._bgGroup);
@@ -103,10 +115,12 @@ export const Scene = GObject.registerClass({
         if (interactive) {
             this._hint = new St.Label({
                 style_class: 'skylight-hint',
-                text: peek
+                text: peek && pickNearest
                     ? 'Drag to pan  ·  Let go of the shortcut to go to the highlighted window  ·  Esc to cancel'
-                    : 'Drag to pan  ·  Scroll or pinch to zoom  ·  Drag a window to move it  ·  ' +
-                      'Click a window to go there  ·  Esc to land here',
+                    : peek
+                        ? 'Drag to pan  ·  Let go of the shortcut to stay here  ·  Esc to cancel'
+                        : 'Drag to pan  ·  Scroll or pinch to zoom  ·  Drag a window to move it  ·  ' +
+                          'Click a window to go there  ·  T to tidy up  ·  Esc to land here',
                 opacity: 0,
                 x_expand: true,
                 y_expand: true,
@@ -129,7 +143,7 @@ export const Scene = GObject.registerClass({
             this._buildFixed();
 
         global.display.connectObject('restacked', () => this._restack(), this);
-        if (interactive)
+        if (this._interactive)
             this.connect('event', (_actor, event) => this._onEvent(event));
         this.connect('destroy', () => this._onDestroy());
 
@@ -167,27 +181,38 @@ export const Scene = GObject.registerClass({
         return this.get_transition('progress') !== null;
     }
 
-    animateTo(target, duration, onDone = null) {
+    // `glide` (root window -> {dx, dy}) draws those windows offset by that
+    // much at the start, sliding them to their canvas spots on the way.
+    animateTo(target, duration, onDone = null, glide = null) {
         this.remove_transition('progress');
         this._from = {...this.view};
         this._to = {...target};
-        if (duration <= 0) {
-            this.view = {...target};
+        this._glide = glide?.size ? glide : null;
+        const done = () => {
+            this._glide = null;
             this._update();
             onDone?.();
+        };
+        if (duration <= 0) {
+            this.view = {...target};
+            done();
             return;
         }
         this.progress = 0;
         this.ease_property('progress', 1, {
             duration,
             mode: Clutter.AnimationMode.EASE_OUT_QUINT,
-            onComplete: () => onDone?.(),
+            onComplete: done,
         });
     }
 
     stopAnimation() {
         this.remove_transition('progress');
         this._from = this._to = null;
+        if (this._glide) {
+            this._glide = null;
+            this._update();
+        }
     }
 
     // Zoomed out around the current spot, far enough to see every window.
@@ -320,9 +345,11 @@ export const Scene = GObject.registerClass({
         const {x, y, z} = this.view;
         this._plane.set_scale(z, z);
         this._plane.set_position(this._center.x - x * z, this._center.y - y * z);
+        const k = 1 - this._progress;
         for (const rec of this._records) {
             const p = this._bufferWorld(rec);
-            rec.clone.set_position(p.x, p.y);
+            const g = this._glide?.get(rec.root);
+            rec.clone.set_position(g ? p.x + g.dx * k : p.x, g ? p.y + g.dy * k : p.y);
         }
 
         if (!this._chrome)
@@ -402,13 +429,15 @@ export const Scene = GObject.registerClass({
 
     _updateHover() {
         // (Not before it's on the stage: the label can't be measured yet.)
-        if (!this._interactive || !this.get_stage())
+        if (!this._interactive || this._dragOnly || !this.get_stage())
             return;
         const panning = this._drag?.moved && !this._drag.rec;
         let rec;
-        if (this._peek) {
+        if (this._pickNearest) {
             const root = this.nearestTile();
             rec = root ? this._records.find(r => r.win === root) : null;
+        } else if (this._peek) {
+            rec = this._pointer && !panning && !this.animating ? this._pick(this._pointer.x, this._pointer.y) : null;
         } else {
             rec = this._drag?.rec ??
                 (this._pointer && !panning && !this.animating ? this._pick(this._pointer.x, this._pointer.y) : null);
@@ -448,6 +477,8 @@ export const Scene = GObject.registerClass({
     _onEvent(event) {
         if (!this._interactive)
             return Clutter.EVENT_STOP;
+        if (this._dragOnly)
+            return this._onDragOnlyEvent(event);
         switch (event.type()) {
         case Clutter.EventType.BUTTON_PRESS:
             return this._onPress(event);
@@ -466,6 +497,82 @@ export const Scene = GObject.registerClass({
             return Clutter.EVENT_STOP;
         }
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    // Free-mode drag: the view follows the pointer (or scrolling) at 100 %;
+    // letting go, or Escape, hands back to the extension.
+    _onDragOnlyEvent(event) {
+        switch (event.type()) {
+        case Clutter.EventType.BUTTON_PRESS: {
+            const [sx, sy] = event.get_coords();
+            if (event.get_button() === 1)
+                this.beginDrag(sx, sy);
+            break;
+        }
+        case Clutter.EventType.MOTION: {
+            const d = this._drag;
+            if (!d)
+                break;
+            if (!(event.get_state() & BUTTON_MASK)) {
+                this._drag = null;
+                this.onExit?.();
+                break;
+            }
+            const [sx, sy] = event.get_coords();
+            this.view.x = d.view.x - (sx - d.sx);
+            this.view.y = d.view.y - (sy - d.sy);
+            this._update();
+            break;
+        }
+        case Clutter.EventType.BUTTON_RELEASE:
+            if (this._drag) {
+                this._drag = null;
+                this.set_cursor_type(Clutter.CursorType.DEFAULT);
+                this.onExit?.();
+            }
+            break;
+        case Clutter.EventType.SCROLL:
+            this.scrollPan(event);
+            break;
+        case Clutter.EventType.KEY_PRESS:
+            if (event.get_key_symbol() === Clutter.KEY_Escape)
+                (this.onCancel ?? this.onExit)?.();
+            break;
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    beginDrag(sx, sy) {
+        this.stopAnimation();
+        this._drag = {button: 1, sx, sy, view: {...this.view}, hit: null, rec: null, moved: true};
+        this.set_cursor_type(Clutter.CursorType.GRABBING);
+    }
+
+    // Pan by a scroll event: touchpads move freely, a mouse wheel scrolls
+    // up and down (sideways with Shift).
+    scrollPan(event) {
+        if (event.get_flags() & Clutter.EventFlags.POINTER_EMULATED)
+            return;
+        let dx = 0, dy = 0;
+        switch (event.get_scroll_direction()) {
+        case Clutter.ScrollDirection.SMOOTH:
+            [dx, dy] = event.get_scroll_delta();
+            if (event.get_scroll_source() === Clutter.ScrollSource.WHEEL) {
+                dx *= 10;
+                dy *= 10;
+            }
+            break;
+        case Clutter.ScrollDirection.UP: dy = -10; break;
+        case Clutter.ScrollDirection.DOWN: dy = 10; break;
+        case Clutter.ScrollDirection.LEFT: dx = -10; break;
+        case Clutter.ScrollDirection.RIGHT: dx = 10; break;
+        }
+        if (event.get_state() & Clutter.ModifierType.SHIFT_MASK)
+            [dx, dy] = [dy, dx];
+        this.view.x += dx * SCROLL_SPEED;
+        this.view.y += dy * SCROLL_SPEED;
+        this._update();
+        this.onPanned?.();
     }
 
     _onPress(event) {
@@ -514,6 +621,8 @@ export const Scene = GObject.registerClass({
         this._drag = null;
         if (d && !d.moved && d.hit && event.get_button() === 1)
             this.onActivate?.(d.hit.root);
+        else if (d?.moved && d.rec)
+            this.onWindowMoved?.(d.rec.root);
         this._updateHover();
         return Clutter.EVENT_STOP;
     }
@@ -619,6 +728,11 @@ export const Scene = GObject.registerClass({
         case Clutter.KEY_0:
         case Clutter.KEY_KP_0:
             this.animateTo(this.fitAllView(), 300);
+            break;
+        case Clutter.KEY_t:
+        case Clutter.KEY_T:
+            if (!this._peek)
+                this.onTidy?.();
             break;
         }
         return Clutter.EVENT_STOP;

@@ -6,7 +6,10 @@
 //   Super+Ctrl+arrows         pan to the next window in that direction
 //   Super+Ctrl+Shift+arrows   pan the view by half a screen
 //   Super+Ctrl+Home           pan back to where the canvas started
+//   Super+F                   free mode on/off: drag or scroll empty desktop
+//                             to pan, nothing snaps to a window
 //
+// Every shortcut and option is in the extension's preferences (and GSettings).
 // The same actions are on D-Bus (see bin/skylight) for scripts and custom
 // shortcuts.
 
@@ -37,6 +40,8 @@ const DBUS_IFACE = `
       <arg type="d" direction="in" name="dy"/>
     </method>
     <method name="Home"/>
+    <method name="ToggleFree"/>
+    <method name="Tidy"/>
     <method name="State">
       <arg type="s" direction="out" name="json"/>
     </method>
@@ -46,6 +51,13 @@ const DBUS_IFACE = `
 // Follow focus to a window only when less than this much of it is in view,
 // so closing a window doesn't slide the canvas to the next one.
 const FOLLOW_BELOW_SHARE = 0.6;
+// Free mode: how long scrolling must stop before the view settles there.
+const SCROLL_SETTLE_MS = 220;
+// No-overlap: wait this long after a window changes before making room, so a
+// window that is still opening or resizing settles first.
+const MAKE_ROOM_DELAY_MS = 250;
+// How long windows take to slide out of the way.
+const MAKE_ROOM_MS = 260;
 
 // The highest modifier bit of a shortcut, like GNOME's own Alt+Tab: the one
 // whose release ends a held shortcut.
@@ -68,14 +80,19 @@ export default class SkylightExtension extends Extension {
         this._settings = this.getSettings();
         this._canvas = new Canvas();
         this._canvas.onReveal = (win, wasParked) => this._reveal(win, wasParked);
+        this._canvas.onChanged = win => this._windowChanged(win);
         this._canvas.enable();
 
         this._scene = null;
-        this._mode = null; // null | 'pan' | 'canvas' | 'peek' | 'landing'
+        this._mode = null; // null | 'pan' | 'canvas' | 'peek' | 'landing' | 'drag'
         this._peekMask = 0;
         this._grab = null;
         this._targetCam = null;
         this._keybindings = [];
+        this._grabbing = false; // a window is being moved or resized by hand
+        this._pendingRoom = new Set();
+        this._roomTimer = 0;
+        this._settleTimer = 0;
 
         const everywhere = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP;
         this._bind('toggle-canvas', everywhere, () => this.toggle());
@@ -90,7 +107,13 @@ export default class SkylightExtension extends Extension {
             });
         }
         this._bind('go-home', Shell.ActionMode.NORMAL, () => this.home());
+        this._bind('toggle-free-mode', Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+            () => this.toggleFree());
 
+        this._settings.connectObject(
+            'changed::free-mode', () => this._freeModeChanged(),
+            'changed::free-mode-overlap', () => this._freeModeChanged(),
+            this);
         Main.overview.connectObject('showing', () => this._closeScene(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._closeScene(), this);
         Main.sessionMode.connectObject('updated', () => {
@@ -99,7 +122,19 @@ export default class SkylightExtension extends Extension {
         }, this);
         global.workspace_manager.connectObject('active-workspace-changed',
             () => this._closeScene(), this);
-        global.display.connectObject('notify::focus-window', () => this._followFocus(), this);
+        global.display.connectObject(
+            'notify::focus-window', () => this._followFocus(),
+            'grab-op-begin', () => {
+                this._grabbing = true;
+            },
+            'grab-op-end', (_display, win) => {
+                this._grabbing = false;
+                if (win)
+                    this._windowChanged(win);
+            },
+            this);
+        global.stage.connectObject('captured-event',
+            (_stage, event) => this._onStageEvent(event), this);
 
         this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, {
             Toggle: () => this.toggle(),
@@ -112,6 +147,8 @@ export default class SkylightExtension extends Extension {
             },
             Pan: (dx, dy) => this.pan(dx, dy),
             Home: () => this.home(),
+            ToggleFree: () => this.toggleFree(),
+            Tidy: () => this.tidy(),
             State: () => JSON.stringify(this._state()),
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
@@ -123,17 +160,29 @@ export default class SkylightExtension extends Extension {
         for (const name of this._keybindings)
             Main.wm.removeKeybinding(name);
         this._keybindings = [];
+        this._clearTimers();
 
         this._closeScene();
+        this._settings.disconnectObject(this);
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);
         global.display.disconnectObject(this);
+        global.stage.disconnectObject(this);
 
         this._canvas.disable();
         this._canvas = null;
         this._settings = null;
+    }
+
+    _clearTimers() {
+        if (this._roomTimer)
+            GLib.source_remove(this._roomTimer);
+        if (this._settleTimer)
+            GLib.source_remove(this._settleTimer);
+        this._roomTimer = this._settleTimer = 0;
+        this._pendingRoom.clear();
     }
 
     _bind(name, modes, handler) {
@@ -147,6 +196,25 @@ export default class SkylightExtension extends Extension {
 
     get _duration() {
         return this._settings.get_int('animation-duration');
+    }
+
+    get _gap() {
+        return this._settings.get_int('window-gap');
+    }
+
+    get _free() {
+        return this._settings.get_boolean('free-mode');
+    }
+
+    // Free mode with overlapping turned off.
+    get _noOverlap() {
+        return this._free && !this._settings.get_boolean('free-mode-overlap');
+    }
+
+    // Whether jumping to a window centers it. Free mode never snaps to a
+    // window: it pans only as far as needed to show it.
+    get _center() {
+        return !this._free && this._settings.get_boolean('center-focused');
     }
 
     // Zoomed out, or on the way in: the camera belongs to the scene.
@@ -179,17 +247,25 @@ export default class SkylightExtension extends Extension {
 
         this._closeScene();
         const ws = this._ws;
+        // Windows the canvas hasn't seen yet move out of each other's way;
+        // the scene then slides them there while it zooms out.
+        const glide = this._settings.get_boolean('arrange-on-open') ? this._arrange(ws) : null;
         const scene = new Scene(this._canvas, ws, this._canvas.cam(ws), {
             interactive: true,
             showGrid: this._settings.get_boolean('show-grid'),
         });
         scene.onActivate = win => this._landOn(win);
         scene.onExit = () => this.close();
+        scene.onTidy = () => this.tidy();
+        scene.onWindowMoved = win => {
+            if (this._noOverlap)
+                this._makeRoom(ws, win);
+        };
         if (!this._showScene(scene, Shell.ActionMode.POPUP))
             return;
         scene.grab_key_focus();
         this._mode = 'canvas';
-        scene.animateTo(scene.overviewView(), this._duration);
+        scene.animateTo(scene.overviewView(), this._duration, null, glide);
     }
 
     // Land at the spot in the middle of the canvas view.
@@ -212,6 +288,7 @@ export default class SkylightExtension extends Extension {
         const scene = new Scene(this._canvas, ws, startCam, {
             interactive: true,
             peek: true,
+            pickNearest: !this._free,
             showGrid: this._settings.get_boolean('show-grid'),
             panGain: this._settings.get_double('peek-pan-speed'),
         });
@@ -237,10 +314,12 @@ export default class SkylightExtension extends Extension {
             this._endPeek();
     }
 
+    // Land on the window nearest the middle, or in free mode right where the
+    // view is.
     _endPeek() {
         if (this._mode !== 'peek')
             return;
-        const win = this._scene.nearestTile();
+        const win = this._free ? null : this._scene.nearestTile();
         if (win)
             this._landOn(win);
         else
@@ -288,9 +367,8 @@ export default class SkylightExtension extends Extension {
         const target = this._canvas.neighbor(ws, dir, from);
         if (!target)
             return;
-        const center = this._settings.get_boolean('center-focused');
         const cur = this._mode === 'pan' ? this._targetCam : this._canvas.cam(ws);
-        this.panTo(this._canvas.camFor(target, ws, center, cur), target);
+        this.panTo(this._canvas.camFor(target, ws, this._center, cur), target);
     }
 
     home() {
@@ -302,6 +380,8 @@ export default class SkylightExtension extends Extension {
             return;
         if (Main.overview.visible)
             Main.overview.hide();
+        if (this._mode === 'drag')
+            this._closeScene();
         const ws = this._ws;
         const from = this._scene ? this._scene.camOf() : this._canvas.cam(ws);
         cam = {x: Math.round(cam.x), y: Math.round(cam.y)};
@@ -325,6 +405,210 @@ export default class SkylightExtension extends Extension {
         this._scene.animateTo(this._scene.viewOf(cam), this._duration, () => this._closeScene());
     }
 
+    // ---- free mode ---------------------------------------------------------
+
+    toggleFree() {
+        const on = !this._free;
+        this._settings.set_boolean('free-mode', on);
+        const icon = Gio.ThemedIcon.new(on ? 'view-fullscreen-symbolic' : 'view-restore-symbolic');
+        const label = on ? 'Free mode on' : 'Free mode off';
+        if (Main.osdWindowManager.showAll)
+            Main.osdWindowManager.showAll(icon, label, null, null);
+        else
+            Main.osdWindowManager.show(-1, icon, label, null, null);
+    }
+
+    // Free mode (or its overlap setting) changed: with overlapping off,
+    // spread out what's there now.
+    _freeModeChanged() {
+        if (this._noOverlap && !this._zoomed)
+            this.tidy();
+    }
+
+    // Free mode: a press or scroll on empty desktop pans the canvas.
+    _onStageEvent(event) {
+        const type = event.type();
+        if (type !== Clutter.EventType.BUTTON_PRESS && type !== Clutter.EventType.SCROLL)
+            return Clutter.EVENT_PROPAGATE;
+        if (!this._free || this._mode || Main.overview.visible || Main.sessionMode.isLocked ||
+            Main.modalCount > 0)
+            return Clutter.EVENT_PROPAGATE;
+        if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() !== 1)
+            return Clutter.EVENT_PROPAGATE;
+        if (!this._onDesktop(global.stage.get_event_actor(event)))
+            return Clutter.EVENT_PROPAGATE;
+
+        const ws = this._ws;
+        const start = this._canvas.cam(ws);
+        const scene = new Scene(this._canvas, ws, start, {dragOnly: true});
+        scene.onExit = () => {
+            if (this._scene === scene)
+                this._closeScene(); // stays where the view is
+        };
+        scene.onCancel = () => {
+            if (this._scene !== scene)
+                return;
+            scene.view = scene.viewOf(start);
+            this._closeScene();
+        };
+        scene.onPanned = () => this._settleLater(scene);
+        if (!this._showScene(scene, Shell.ActionMode.POPUP))
+            return Clutter.EVENT_PROPAGATE;
+        scene.grab_key_focus();
+        this._mode = 'drag';
+        if (type === Clutter.EventType.BUTTON_PRESS) {
+            const [sx, sy] = event.get_coords();
+            scene.beginDrag(sx, sy);
+        } else {
+            scene.scrollPan(event);
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    // The empty desktop: the wallpaper, not a window or any of the Shell.
+    _onDesktop(actor) {
+        const bg = Main.layoutManager._backgroundGroup;
+        for (let a = actor; a; a = a.get_parent()) {
+            if (a === bg)
+                return true;
+            if (a === global.window_group || a === global.stage)
+                return a === actor;
+        }
+        return false;
+    }
+
+    // Scrolling has no end event: settle once it stops for a moment.
+    _settleLater(scene) {
+        if (this._settleTimer)
+            GLib.source_remove(this._settleTimer);
+        this._settleTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SCROLL_SETTLE_MS, () => {
+            this._settleTimer = 0;
+            if (this._scene === scene && !scene._drag)
+                this._closeScene();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // ---- keeping windows apart ---------------------------------------------
+
+    // Before the canvas opens: give every window it hasn't seen yet a spot
+    // clear of the others. The window in use stays put; windows already on
+    // the canvas stay put too, unless the window in use is new and covers
+    // them. Returns how far each moved window has to slide.
+    _arrange(ws) {
+        const tiles = this._stacked(ws);
+        const focus = this._focusedTile(ws);
+        const fresh = w => !this._canvas.isArranged(w);
+        const anchors = [], movers = [];
+        if (focus)
+            anchors.push(focus);
+        for (const w of tiles) {
+            if (w === focus)
+                continue;
+            const stays = !fresh(w) && !(focus && fresh(focus) && this._canvas.overlap(w, focus));
+            (stays ? anchors : movers).push(w);
+        }
+        const moved = this._canvas.spread(anchors, movers, this._gap);
+        this._canvas.markArranged(tiles);
+        return moved;
+    }
+
+    // Spread out every window on the workspace, keeping the one in use put.
+    tidy() {
+        if (this._mode && this._mode !== 'canvas')
+            return;
+        const ws = this._ws;
+        const tiles = this._stacked(ws);
+        const focus = this._focusedTile(ws);
+        const anchors = focus ? [focus] : [];
+        const moved = this._canvas.spread(anchors, tiles.filter(w => w !== focus), this._gap);
+        this._canvas.markArranged(tiles);
+        this._slide(ws, moved);
+    }
+
+    // `win` was opened, moved or resized: push the windows it covers out of
+    // its way (no-overlap free mode).
+    _makeRoom(ws, win) {
+        if (!this._canvas.isTile(win) || win.get_workspace() !== ws)
+            return;
+        const tiles = this._stacked(ws);
+        if (!tiles.includes(win))
+            return;
+        const gap = this._gap;
+        const movers = tiles.filter(w => w !== win && this._canvas.overlap(w, win, gap));
+        if (!movers.length)
+            return;
+        const anchors = tiles.filter(w => !movers.includes(w));
+        const moved = this._canvas.spread(anchors, movers, gap);
+        this._canvas.markArranged(tiles);
+        this._slide(ws, moved);
+    }
+
+    // Show windows that got new canvas spots going there.
+    _slide(ws, moved) {
+        if (!moved.size)
+            return;
+        const duration = Math.min(this._duration, MAKE_ROOM_MS);
+        if (this._mode === 'canvas') {
+            this._scene.animateTo(this._scene.view, duration, null, moved);
+            return;
+        }
+        if (this._scene || ws !== this._ws) {
+            if (!this._zoomed)
+                this._canvas.setCam(ws, this._canvas.cam(ws));
+            return; // a zoomed-out scene picks the new spots up itself
+        }
+        const cam = this._canvas.cam(ws);
+        const scene = new Scene(this._canvas, ws, cam);
+        if (!this._showScene(scene, Shell.ActionMode.NORMAL))
+            return;
+        this._mode = 'pan';
+        this._targetCam = cam;
+        this._canvas.setCam(ws, cam);
+        scene.animateTo(scene.viewOf(cam), duration, () => this._closeScene(), moved);
+    }
+
+    // A visible window was opened, moved or resized (not by Skylight).
+    _windowChanged(win) {
+        if (!this._noOverlap)
+            return;
+        win = this._canvas.rootOf(win);
+        if (!this._canvas.isTile(win))
+            return;
+        this._pendingRoom.add(win);
+        if (this._roomTimer)
+            GLib.source_remove(this._roomTimer);
+        this._roomTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MAKE_ROOM_DELAY_MS, () => {
+            // Still being dragged, or Skylight is busy: look again shortly.
+            if (this._grabbing || this._mode || this._canvas.busy)
+                return GLib.SOURCE_CONTINUE;
+            this._roomTimer = 0;
+            const wins = [...this._pendingRoom];
+            this._pendingRoom.clear();
+            const ws = this._ws;
+            if (this._noOverlap) {
+                for (const w of wins) {
+                    if (!w.minimized && w.get_workspace() === ws)
+                        this._makeRoom(ws, w);
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Live tiles, the top of the stack first.
+    _stacked(ws) {
+        return global.display.sort_windows_by_stacking(this._canvas.liveTiles(ws)).reverse();
+    }
+
+    _focusedTile(ws) {
+        const focused = global.display.focus_window;
+        if (!focused)
+            return null;
+        const root = this._canvas.rootOf(focused);
+        return this._canvas.liveTiles(ws).includes(root) ? root : null;
+    }
+
     // ---- windows coming back from elsewhere ------------------------------
 
     // A window was unminimized by someone else: Alt+Tab, the dock, the app.
@@ -341,6 +625,8 @@ export default class SkylightExtension extends Extension {
         }
         if (this._zoomed)
             return;
+        if (this._mode === 'drag')
+            this._closeScene();
 
         const cam = this._mode === 'pan' ? this._targetCam : this._canvas.cam(ws);
         if (this._canvas.fits(win, cam, ws)) {
@@ -352,7 +638,7 @@ export default class SkylightExtension extends Extension {
             if (actor)
                 Main.wm.skipNextEffect(actor);
         }
-        this.panTo(this._canvas.camFor(win, ws, this._settings.get_boolean('center-focused')), win);
+        this.panTo(this._canvas.camFor(win, ws, this._center, cam), win);
     }
 
     // Keyboard focus moved to a window mostly out of view: bring it in.
@@ -376,7 +662,7 @@ export default class SkylightExtension extends Extension {
         const cam = this._canvas.cam(ws);
         if (this._canvas.visibleShare(win, cam, ws) >= FOLLOW_BELOW_SHARE)
             return;
-        this.panTo(this._canvas.camFor(win, ws, this._settings.get_boolean('center-focused')));
+        this.panTo(this._canvas.camFor(win, ws, this._center, cam));
     }
 
     // ---- the overlay -------------------------------------------------------
@@ -394,13 +680,18 @@ export default class SkylightExtension extends Extension {
         if (!scene)
             return;
         // Leaving the zoomed-out canvas some other way (overview, lock,
-        // workspace switch): land where it was looking.
-        if (this._mode === 'canvas')
+        // workspace switch), or letting go of a free-mode drag: stay where
+        // it was looking.
+        if (this._mode === 'canvas' || this._mode === 'drag')
             this._canvas.setCam(scene._ws, scene.camOf());
         this._scene = null;
         this._mode = null;
         this._peekMask = 0;
         this._targetCam = null;
+        if (this._settleTimer) {
+            GLib.source_remove(this._settleTimer);
+            this._settleTimer = 0;
+        }
         if (this._grab) {
             Main.popModal(this._grab);
             this._grab = null;
@@ -414,6 +705,7 @@ export default class SkylightExtension extends Extension {
         const focused = global.display.focus_window;
         return {
             mode: this._mode ?? 'idle',
+            free: this._free,
             workspace: ws.index(),
             camera: this._canvas.cam(ws),
             view: this._scene ? this._scene.view : null,

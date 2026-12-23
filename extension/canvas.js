@@ -44,11 +44,14 @@ export class Canvas {
         this._worlds = new Map(); // root window -> {x, y}
         this._parked = new Set(); // root windows Skylight minimized
         this._cams = new Map(); // workspace -> {x, y}
+        this._arranged = new Set(); // root windows already given a clear spot
         this._busy = 0;
         this.lastCommit = 0;
         // (window, wasParked) when a window comes back from being minimized
         // by someone else (Alt+Tab, the dock, the app itself).
         this.onReveal = null;
+        // (window) a visible tile moved or changed size, not by Skylight.
+        this.onChanged = null;
     }
 
     enable() {
@@ -90,6 +93,7 @@ export class Canvas {
         this._worlds.clear();
         this._parked.clear();
         this._cams.clear();
+        this._arranged.clear();
     }
 
     get busy() {
@@ -244,6 +248,40 @@ export class Canvas {
         return best;
     }
 
+    // ---- keeping windows apart -------------------------------------------
+
+    // Whether two tiles overlap on the canvas, counting `gap` around them.
+    overlap(a, b, gap = 0) {
+        return rectsOverlap(this.world(a), this.world(b), gap);
+    }
+
+    isArranged(win) {
+        return this._arranged.has(win);
+    }
+
+    markArranged(wins) {
+        for (const win of wins)
+            this._arranged.add(win);
+    }
+
+    // Leave `anchors` where they are and move each of `movers` (in order) to
+    // the nearest spot that overlaps nothing placed so far. Returns the windows
+    // that moved, each with how far: {dx, dy} from the new spot to the old.
+    spread(anchors, movers, gap) {
+        const placed = anchors.map(w => this.world(w));
+        const moved = new Map();
+        for (const win of movers) {
+            const r = this.world(win);
+            const p = freeSpot(r, placed, gap);
+            placed.push({...r, x: p.x, y: p.y});
+            if (p.x !== r.x || p.y !== r.y) {
+                moved.set(win, {dx: r.x - p.x, dy: r.y - p.y});
+                this.setWorld(win, p.x, p.y);
+            }
+        }
+        return moved;
+    }
+
     // ---- moving the camera -----------------------------------------------
 
     // Point the camera of `ws` at `cam` and, if it is the workspace on screen,
@@ -307,6 +345,7 @@ export class Canvas {
         this._tracked.add(win);
         win.connectObject(
             'position-changed', () => this._sync(win),
+            'size-changed', () => this._changed(win),
             'workspace-changed', () => this._sync(win),
             'notify::minimized', () => this._onMinimized(win),
             'unmanaged', () => this._untrack(win),
@@ -319,6 +358,7 @@ export class Canvas {
         this._tracked.delete(win);
         this._worlds.delete(win);
         this._parked.delete(win);
+        this._arranged.delete(win);
     }
 
     // A visible window moved (by the user, the app, or Skylight): its world
@@ -331,6 +371,13 @@ export class Canvas {
             return;
         const c = this.cam(win.get_workspace());
         this._worlds.set(win, {x: f.x + c.x, y: f.y + c.y});
+        this._changed(win);
+    }
+
+    _changed(win) {
+        if (this._busy || !this.isTile(win) || win.minimized || this._parked.has(win))
+            return;
+        this.onChanged?.(win);
     }
 
     _onMinimized(win) {
@@ -356,4 +403,37 @@ function axisCam(pos, size, areaPos, areaSize, cur, center) {
     const lo = pos - margin - areaPos; // window's start at the area's start
     const hi = pos + size + margin - (areaPos + areaSize); // its end at the area's end
     return Math.round(clamp(cur, hi, lo));
+}
+
+function rectsOverlap(a, b, gap) {
+    return a.x < b.x + b.width + gap && b.x < a.x + a.width + gap &&
+        a.y < b.y + b.height + gap && b.y < a.y + a.height + gap;
+}
+
+// The spot nearest to where `r` is that keeps it `gap` away from every
+// rectangle in `placed`. The best spot always lines up with an edge of some
+// placed rectangle (or keeps r's own x or y), so only those are tried; the
+// one right of the rightmost rectangle is always free, so one is found.
+function freeSpot(r, placed, gap) {
+    if (!placed.some(p => rectsOverlap(r, p, gap)))
+        return {x: r.x, y: r.y};
+    const xs = [r.x], ys = [r.y];
+    for (const p of placed) {
+        xs.push(p.x + p.width + gap, p.x - r.width - gap);
+        ys.push(p.y + p.height + gap, p.y - r.height - gap);
+    }
+    let best = null, bestDist = Infinity;
+    for (const x of xs) {
+        for (const y of ys) {
+            const d = Math.hypot(x - r.x, y - r.y);
+            if (d >= bestDist)
+                continue;
+            const c = {x, y, width: r.width, height: r.height};
+            if (!placed.some(p => rectsOverlap(c, p, gap))) {
+                best = {x, y};
+                bestDist = d;
+            }
+        }
+    }
+    return best;
 }

@@ -12,6 +12,8 @@ Usage: skylight COMMAND
                     pan to the next window that way and focus it
   pan DX DY         pan by DX, DY screens (e.g. pan 0.5 0, pan 0 -1)
   home              pan back to where the canvas started
+  free              turn free mode on or off
+  tidy              spread out the windows so none overlap
   state             print the canvas as JSON
 EOF
 }
@@ -32,6 +34,8 @@ case "${1:-}" in
     call Pan -- "$2" "$3"
     ;;
   home) call Home ;;
+  free) call ToggleFree ;;
+  tidy) call Tidy ;;
   state)
     out=$(gdbus call --session --dest org.gnome.Shell \
       --object-path /io/github/kalenig/Skylight \

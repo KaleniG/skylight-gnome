@@ -11,6 +11,11 @@ across it.
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+arrows | Pan to the nearest window in that direction and focus it |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+arrows | Pan the view by half a screen |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Home</kbd> | Pan back to where the canvas started |
+| <kbd>Super</kbd>+<kbd>F</kbd> | Free mode on or off (see below) |
+
+Every shortcut can be changed in Skylight's preferences (Extensions → Skylight → Settings): click one
+and press the new keys, <kbd>Backspace</kbd> turns it off, the arrow puts the default back. The
+other options are on the Behavior page. They can also be set from Nix (see below).
 
 When you're zoomed out:
 
@@ -19,8 +24,16 @@ When you're zoomed out:
   zoom, <kbd>0</kbd> fits every window, arrow keys pan
 - drag a window to move it on the canvas
 - click a window to fly to it
+- <kbd>T</kbd> tidies up: spreads every window out so none overlap, keeping the one
+  you were using where it is
 - <kbd>Esc</kbd>, <kbd>Enter</kbd> or <kbd>Super</kbd>+<kbd>C</kbd> land on the
   spot in the outlined frame
+
+The first time the canvas shows a window, it is moved to the nearest spot
+where it overlaps nothing, so a pile of windows (say, everything behind a
+fullscreen Files window) spreads out around the one you were using, which
+stays put. Windows you place by hand on the canvas are left where you put
+them; only windows opened since are moved (`arrange-on-open`, `window-gap`).
 
 While peeking, the window nearest the middle of the screen is outlined;
 that's the one you land on and focus when you let go of <kbd>Super</kbd>.
@@ -28,6 +41,21 @@ Dragging with the left button anywhere pans the canvas, several times faster
 than the mouse moves (`peekPanSpeed`), so a short flick crosses a lot of
 canvas. Clicking a window lands on it right away; <kbd>Esc</kbd> goes back to
 where you were.
+
+## Free mode
+
+Free mode (<kbd>Super</kbd>+<kbd>F</kbd>, or `free-mode`) treats the canvas as one
+big desktop instead of a row of windows to jump between:
+
+- drag empty desktop with the left button, or scroll on it, to pan; the
+  windows stay usable wherever they are
+- jumping to a window (keyboard, Alt+Tab, the dock) pans only as far as
+  needed and never centers it
+- peeking lands where you let go instead of on the nearest window
+
+With `free-mode-overlap` off, windows never overlap in free mode: a window you
+open, move or resize stays where it is and pushes the windows it covers to
+the nearest free spots. Turning it off spreads out what is there already.
 
 Alt+Tab, the dock and app activation still work: picking a window that is
 somewhere else on the canvas pans over to it.
@@ -72,13 +100,16 @@ programs.skylight = {
   enable = true;                                       # installs and enables the extension
   keybindings.toggle-canvas = [ "<Super>grave" ];      # optional
   centerFocused = false;                               # optional
+  freeMode = true;                                     # optional
+  freeModeOverlap = false;                             # optional
 };
 ```
 
-Options: `keybindings.<name>` (`toggle-canvas`, `peek`, `go-home`, `focus-{left,right,up,down}`,
+Options: `keybindings.<name>` (`toggle-canvas`, `peek`, `go-home`, `toggle-free-mode`, `focus-{left,right,up,down}`,
 `pan-{left,right,up,down}`), `panStep`, `centerFocused`, `followFocus`,
-`animationDuration`, `showGrid`, `peekZoom`, `peekPanSpeed`. Anything left unset keeps the default from
-the GSettings schema.
+`animationDuration`, `showGrid`, `peekZoom`, `peekPanSpeed`, `arrangeOnOpen`, `windowGap`, `freeMode`,
+`freeModeOverlap`. Anything left unset keeps the default from the GSettings schema and can be
+changed in the preferences; anything set here is written again on every rebuild.
 
 Without Nix, copy `extension/` to
 `~/.local/share/gnome-shell/extensions/skylight@kalenig.github.io`, run
@@ -95,6 +126,10 @@ saving screenshots and state dumps:
 SKYLIGHT_PKG=$(nix build .#default --print-out-paths) \
   nix develop -c tests/headless.sh /tmp/skylight-run
 ```
+
+`tests/arrange.sh` is a second scenario that checks spreading out, free mode
+and no-overlap (it prints PASS/FAIL lines), and opens the preferences:
+`tests/headless.sh /tmp/skylight-arrange tests/arrange.sh`.
 
 ## License
 
