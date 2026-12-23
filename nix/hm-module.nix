@@ -6,7 +6,7 @@ let
   inherit (lib) mkOption types;
 
   dirs = [ "left" "right" "up" "down" ];
-  keyNames = [ "toggle-canvas" "peek" "go-home" "toggle-free-mode" ] ++ map (d: "focus-${d}") dirs ++ map (d: "pan-${d}") dirs;
+  keyNames = [ "toggle-canvas" "zoom-in" "zoom-out" "peek" "go-home" "toggle-free-mode" ] ++ map (d: "focus-${d}") dirs ++ map (d: "pan-${d}") dirs;
   opt = type: description: mkOption { type = types.nullOr type; default = null; inherit description; };
 in
 {
@@ -29,7 +29,7 @@ in
       };
       description = ''
         Shortcuts to change, by name: ${lib.concatStringsSep ", " keyNames}.
-        [ ] turns one off. Defaults: Super+C, Super+\ (peek, held), Super+Ctrl+arrows (focus-*),
+        [ ] turns one off. Defaults: Super+C, Super+plus/minus (zoom-in, zoom-out), Super+\ (peek, held), Super+Ctrl+arrows (focus-*),
         Super+Ctrl+Shift+arrows (pan-*), Super+Ctrl+Home (go-home), Super+F (toggle-free-mode).
         Unset ones keep the default and can be changed in the extension's preferences.
       '';
@@ -44,7 +44,7 @@ in
     peekPanSpeed = opt types.float "How fast dragging pans while peeking, as a multiple of the mouse movement (1 to 20). Default 3.";
     arrangeOnOpen = opt types.bool "Spread out overlapping windows the first time the canvas shows them; the window in use stays put. Default true.";
     windowGap = opt types.ints.unsigned "Space kept between windows Skylight moves apart, in pixels (0 to 400). Default 32.";
-    freeMode = opt types.bool "Start in free mode: drag or scroll empty desktop to pan, nothing snaps to a window (toggle-free-mode switches it). Default false.";
+    freeMode = opt types.bool "Start in free mode: drag empty desktop to pan, nothing snaps to a window (toggle-free-mode switches it). Default false.";
     freeModeOverlap = opt types.bool "Let windows overlap in free mode; false makes a window you open, move or resize push the ones it covers aside. Default true.";
   };
 

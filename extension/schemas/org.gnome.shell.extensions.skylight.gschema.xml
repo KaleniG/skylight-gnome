@@ -6,6 +6,15 @@
       <summary>Zoom out to the canvas, or back in</summary>
     </key>
 
+    <key name="zoom-in" type="as">
+      <default><![CDATA[['<Super>plus', '<Super>KP_Add']]]></default>
+      <summary>Zoom in (also Super+scroll up)</summary>
+    </key>
+    <key name="zoom-out" type="as">
+      <default><![CDATA[['<Super>minus', '<Super>KP_Subtract']]]></default>
+      <summary>Zoom out (also Super+scroll down)</summary>
+    </key>
+
     <key name="peek" type="as">
       <default><![CDATA[['<Super>backslash']]]></default>
       <summary>Hold to peek: zoom out a little, drag to pan, let go to land on the highlighted window</summary>
@@ -109,7 +118,7 @@
     <key name="free-mode" type="b">
       <default>false</default>
       <summary>Free mode: use the canvas as one big desktop</summary>
-      <description>Drag or scroll empty desktop to pan freely, and nothing snaps to or centers on a window. Peeking stays where you let go instead of landing on a window.</description>
+      <description>Drag empty desktop to pan freely, and nothing snaps to or centers on a window. Peeking stays where you let go instead of landing on a window.</description>
     </key>
 
     <key name="free-mode-overlap" type="b">

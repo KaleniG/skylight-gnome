@@ -1,13 +1,15 @@
 // Skylight: GNOME as an infinite canvas.
 //
 //   Super+C                   zoom out to the whole canvas / land back in
+//   Super+scroll, Super+plus/minus
+//                             zoom out and in; back at 100 % you land
 //   hold Super+\              peek: zoom out a little, drag to pan fast, let
 //                             go of Super to land on the highlighted window
 //   Super+Ctrl+arrows         pan to the next window in that direction
 //   Super+Ctrl+Shift+arrows   pan the view by half a screen
 //   Super+Ctrl+Home           pan back to where the canvas started
-//   Super+F                   free mode on/off: drag or scroll empty desktop
-//                             to pan, nothing snaps to a window
+//   Super+F                   free mode on/off: drag empty desktop to pan,
+//                             nothing snaps to a window
 //
 // Every shortcut and option is in the extension's preferences (and GSettings).
 // The same actions are on D-Bus (see bin/skylight) for scripts and custom
@@ -23,7 +25,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {Canvas, DIRECTIONS} from './canvas.js';
-import {Scene} from './scene.js';
+import {Scene, KEY_ZOOM_MS, KEY_ZOOM_STEP, WHEEL_ZOOM_MS, isWheel, scrollZoomFactor} from './scene.js';
 
 const DBUS_PATH = '/io/github/kalenig/Skylight';
 const DBUS_IFACE = `
@@ -32,6 +34,8 @@ const DBUS_IFACE = `
     <method name="Toggle"/>
     <method name="Open"/>
     <method name="Close"/>
+    <method name="ZoomIn"/>
+    <method name="ZoomOut"/>
     <method name="Focus">
       <arg type="s" direction="in" name="direction"/>
     </method>
@@ -51,6 +55,8 @@ const DBUS_IFACE = `
 // Follow focus to a window only when less than this much of it is in view,
 // so closing a window doesn't slide the canvas to the next one.
 const FOLLOW_BELOW_SHARE = 0.6;
+// How long landing takes after zooming all the way in.
+const ZOOM_LAND_MS = 250;
 // Free mode: how long scrolling must stop before the view settles there.
 const SCROLL_SETTLE_MS = 220;
 // No-overlap: wait this long after a window changes before making room, so a
@@ -96,6 +102,9 @@ export default class SkylightExtension extends Extension {
 
         const everywhere = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW | Shell.ActionMode.POPUP;
         this._bind('toggle-canvas', everywhere, () => this.toggle());
+        const desktop = Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP;
+        this._bind('zoom-in', desktop, () => this.zoom(KEY_ZOOM_STEP));
+        this._bind('zoom-out', desktop, () => this.zoom(1 / KEY_ZOOM_STEP));
         this._bind('peek', Shell.ActionMode.NORMAL, (...args) =>
             this.peek(args.find(a => a instanceof Meta.KeyBinding) ?? null));
         for (const dir of Object.keys(DIRECTIONS)) {
@@ -140,6 +149,8 @@ export default class SkylightExtension extends Extension {
             Toggle: () => this.toggle(),
             Open: () => this.open(),
             Close: () => this.close(),
+            ZoomIn: () => this.zoom(KEY_ZOOM_STEP),
+            ZoomOut: () => this.zoom(1 / KEY_ZOOM_STEP),
             Focus: dir => {
                 if (!(dir in DIRECTIONS))
                     throw new Error(`Unknown direction "${dir}" (left, right, up or down)`);
@@ -231,13 +242,15 @@ export default class SkylightExtension extends Extension {
             this.open();
     }
 
-    open() {
+    // `startZoom` (scene, glide) picks where the zoom goes first; without it,
+    // far enough out to see every window.
+    open(startZoom = null) {
         if (this._mode === 'canvas' || this._mode === 'landing')
             return;
         if (Main.overview.visible) {
             const id = Main.overview.connect('hidden', () => {
                 Main.overview.disconnect(id);
-                this.open();
+                this.open(startZoom);
             });
             Main.overview.hide();
             return;
@@ -256,6 +269,8 @@ export default class SkylightExtension extends Extension {
         });
         scene.onActivate = win => this._landOn(win);
         scene.onExit = () => this.close();
+        scene.onZoomedIn = view =>
+            this._land(this._alignLocked(view), null, Math.min(this._duration, ZOOM_LAND_MS));
         scene.onTidy = () => this.tidy();
         scene.onWindowMoved = win => {
             if (this._noOverlap)
@@ -265,7 +280,33 @@ export default class SkylightExtension extends Extension {
             return;
         scene.grab_key_focus();
         this._mode = 'canvas';
-        scene.animateTo(scene.overviewView(), this._duration, null, glide);
+        if (startZoom)
+            startZoom(scene, glide);
+        else
+            scene.animateTo(scene.overviewView(), this._duration, null, glide);
+    }
+
+    // Zoom by a factor around a point on screen (the middle by default).
+    // Zooming out from 100 % opens the canvas; zooming back in to 100 % lands.
+    zoom(factor, sx = global.stage.width / 2, sy = global.stage.height / 2, duration = KEY_ZOOM_MS) {
+        if (this._mode === 'canvas') {
+            this._scene.zoomBy(factor, sx, sy, duration);
+            return;
+        }
+        if (factor >= 1 || this._zoomed || this._mode === 'drag' || Main.overview.visible ||
+            (!this._mode && Main.modalCount > 0))
+            return;
+        this.open((scene, glide) => scene.zoomBy(factor, sx, sy, duration, glide));
+    }
+
+    // Maximized and fullscreen windows show only with the view exactly on
+    // them: when one is mostly in view, line up with it.
+    _alignLocked(view) {
+        const ws = this._ws;
+        const cam = this._scene.camOf(view);
+        const share = w => this._canvas.visibleShare(w, cam, ws);
+        const win = this._stacked(ws).find(w => this._canvas.isLocked(w) && share(w) >= 0.5);
+        return win ? this._scene.viewOf(this._canvas.camFor(win, ws)) : view;
     }
 
     // Land at the spot in the middle of the canvas view.
@@ -334,7 +375,7 @@ export default class SkylightExtension extends Extension {
         this._land(view, win);
     }
 
-    _land(view, win) {
+    _land(view, win, duration = this._duration) {
         const scene = this._scene;
         scene.freeze();
         this._mode = 'landing';
@@ -343,7 +384,7 @@ export default class SkylightExtension extends Extension {
         this._canvas.setCam(this._ws, scene.camOf(view));
         if (win)
             Main.activateWindow(win);
-        scene.animateTo(view, this._duration, () => this._closeScene());
+        scene.animateTo(view, duration, () => this._closeScene());
     }
 
     // ---- panning (at 100 %) -----------------------------------------------
@@ -425,13 +466,24 @@ export default class SkylightExtension extends Extension {
             this.tidy();
     }
 
-    // Free mode: a press or scroll on empty desktop pans the canvas.
+    // Super+scroll zooms, wherever the pointer is. Free mode: a press or a
+    // touchpad scroll on empty desktop pans the canvas; a mouse wheel doesn't.
     _onStageEvent(event) {
         const type = event.type();
         if (type !== Clutter.EventType.BUTTON_PRESS && type !== Clutter.EventType.SCROLL)
             return Clutter.EVENT_PROPAGATE;
-        if (!this._free || this._mode || Main.overview.visible || Main.sessionMode.isLocked ||
-            Main.modalCount > 0)
+        if (this._mode || Main.overview.visible || Main.sessionMode.isLocked || Main.modalCount > 0)
+            return Clutter.EVENT_PROPAGATE;
+        if (type === Clutter.EventType.SCROLL) {
+            if (event.get_state() & Clutter.ModifierType.MOD4_MASK) {
+                const [sx, sy] = event.get_coords();
+                this.zoom(scrollZoomFactor(event), sx, sy, WHEEL_ZOOM_MS);
+                return Clutter.EVENT_STOP;
+            }
+            if (isWheel(event))
+                return Clutter.EVENT_PROPAGATE;
+        }
+        if (!this._free)
             return Clutter.EVENT_PROPAGATE;
         if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() !== 1)
             return Clutter.EVENT_PROPAGATE;

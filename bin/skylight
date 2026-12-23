@@ -8,6 +8,8 @@ Usage: skylight COMMAND
 
   toggle            zoom out to the canvas, or land back in
   open | close      zoom out / land back in
+  zoom-in | zoom-out
+                    zoom one step (all the way in lands)
   left | right | up | down
                     pan to the next window that way and focus it
   pan DX DY         pan by DX, DY screens (e.g. pan 0.5 0, pan 0 -1)
@@ -28,6 +30,8 @@ case "${1:-}" in
   toggle) call Toggle ;;
   open) call Open ;;
   close) call Close ;;
+  zoom-in) call ZoomIn ;;
+  zoom-out) call ZoomOut ;;
   left | right | up | down) call Focus "$1" ;;
   pan)
     [[ $# -eq 3 ]] || { usage >&2; exit 2; }

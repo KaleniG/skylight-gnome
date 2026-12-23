@@ -7,6 +7,7 @@ across it.
 | Shortcut | What it does |
 | --- | --- |
 | <kbd>Super</kbd>+<kbd>C</kbd> | Zoom out to the whole canvas, or land back in |
+| <kbd>Super</kbd>+scroll, <kbd>Super</kbd>+<kbd>+</kbd> / <kbd>−</kbd> | Zoom out and in from anywhere; zooming in to 100 % lands |
 | hold <kbd>Super</kbd>+<kbd>\\</kbd> | Peek: zoom out a little, drag to pan fast, let go of <kbd>Super</kbd> to land on the highlighted window |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+arrows | Pan to the nearest window in that direction and focus it |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+arrows | Pan the view by half a screen |
@@ -19,9 +20,10 @@ other options are on the Behavior page. They can also be set from Nix (see below
 
 When you're zoomed out:
 
-- drag empty space (or two-finger scroll) to pan
-- mouse wheel, <kbd>Ctrl</kbd>+scroll or pinch to zoom; <kbd>+</kbd> <kbd>−</kbd>
-  zoom, <kbd>0</kbd> fits every window, arrow keys pan
+- drag empty space (or scroll with two fingers on a touchpad) to pan
+- mouse wheel (with or without <kbd>Super</kbd>), <kbd>Ctrl</kbd>+scroll or pinch to
+  zoom; <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>0</kbd> fits every window, arrow keys pan
+- zoom all the way in to land there
 - drag a window to move it on the canvas
 - click a window to fly to it
 - <kbd>T</kbd> tidies up: spreads every window out so none overlap, keeping the one
@@ -47,8 +49,9 @@ where you were.
 Free mode (<kbd>Super</kbd>+<kbd>F</kbd>, or `free-mode`) treats the canvas as one
 big desktop instead of a row of windows to jump between:
 
-- drag empty desktop with the left button, or scroll on it, to pan; the
-  windows stay usable wherever they are
+- drag empty desktop with the left button, or scroll on it with two fingers on
+  a touchpad, to pan; the windows stay usable wherever they are (a mouse wheel
+  never pans)
 - jumping to a window (keyboard, Alt+Tab, the dock) pans only as far as
   needed and never centers it
 - peeking lands where you let go instead of on the nearest window
@@ -80,6 +83,7 @@ them anywhere:
 
 ```
 skylight toggle | open | close
+skylight zoom-in | zoom-out
 skylight left | right | up | down
 skylight pan 0.5 0          # in screens
 skylight home
@@ -105,7 +109,7 @@ programs.skylight = {
 };
 ```
 
-Options: `keybindings.<name>` (`toggle-canvas`, `peek`, `go-home`, `toggle-free-mode`, `focus-{left,right,up,down}`,
+Options: `keybindings.<name>` (`toggle-canvas`, `zoom-in`, `zoom-out`, `peek`, `go-home`, `toggle-free-mode`, `focus-{left,right,up,down}`,
 `pan-{left,right,up,down}`), `panStep`, `centerFocused`, `followFocus`,
 `animationDuration`, `showGrid`, `peekZoom`, `peekPanSpeed`, `arrangeOnOpen`, `windowGap`, `freeMode`,
 `freeModeOverlap`. Anything left unset keeps the default from the GSettings schema and can be
@@ -130,6 +134,9 @@ SKYLIGHT_PKG=$(nix build .#default --print-out-paths) \
 `tests/arrange.sh` is a second scenario that checks spreading out, free mode
 and no-overlap (it prints PASS/FAIL lines), and opens the preferences:
 `tests/headless.sh /tmp/skylight-arrange tests/arrange.sh`.
+
+`tests/zoom.sh` checks Super+scroll, the zoom shortcuts, and that a mouse wheel
+never pans.
 
 ## License
 

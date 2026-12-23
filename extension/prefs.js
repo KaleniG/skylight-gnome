@@ -12,7 +12,7 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 const DIRS = ['left', 'right', 'up', 'down'];
 
 const SHORTCUT_GROUPS = [
-    ['Canvas', ['toggle-canvas', 'peek', 'go-home', 'toggle-free-mode']],
+    ['Canvas', ['toggle-canvas', 'zoom-in', 'zoom-out', 'peek', 'go-home', 'toggle-free-mode']],
     ['Jump to a window', DIRS.map(d => `focus-${d}`)],
     ['Pan the view', DIRS.map(d => `pan-${d}`)],
 ];

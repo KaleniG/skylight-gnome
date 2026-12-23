@@ -10,7 +10,7 @@
 //    the screen is the one you land on when you let go (in free mode, you
 //    stay where you let go: `pickNearest: false`);
 //  - free-mode drag (`dragOnly: true`): at 100 %, no chrome, the view
-//    follows a drag or scroll on empty desktop until it's let go.
+//    follows a drag or touchpad scroll on empty desktop until it's let go.
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
@@ -23,14 +23,37 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const MIN_ZOOM = 0.04;
 const MAX_ZOOM = 1;
 const OPEN_MAX_ZOOM = 0.5; // never open more zoomed in than this
-const ZOOM_STEP = 1.12; // per mouse-wheel notch
-const KEY_ZOOM_STEP = 1.4;
+const ZOOM_STEP = 1.25; // per mouse-wheel notch
+export const KEY_ZOOM_STEP = 1.4;
+export const KEY_ZOOM_MS = 160;
+export const WHEEL_ZOOM_MS = 120;
 const SCROLL_SPEED = 18; // screen px per touchpad scroll unit
 const DRAG_THRESHOLD = 6;
 const GRID = 96; // world px between grid dots
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const mod = (a, n) => ((a % n) + n) % n;
+
+// A mouse wheel, as opposed to two fingers on a touchpad.
+export function isWheel(event) {
+    return event.get_scroll_direction() !== Clutter.ScrollDirection.SMOOTH ||
+        event.get_scroll_source() === Clutter.ScrollSource.WHEEL;
+}
+
+// How much a scroll event zooms: above 1 is in (scrolling up), 1 is nothing.
+export function scrollZoomFactor(event) {
+    if (event.get_flags() & Clutter.EventFlags.FLAG_POINTER_EMULATED)
+        return 1;
+    switch (event.get_scroll_direction()) {
+    case Clutter.ScrollDirection.SMOOTH:
+        return Math.pow(ZOOM_STEP, -event.get_scroll_delta()[1]);
+    case Clutter.ScrollDirection.UP:
+        return ZOOM_STEP;
+    case Clutter.ScrollDirection.DOWN:
+        return 1 / ZOOM_STEP;
+    }
+    return 1;
+}
 
 const BUTTON_MASK = Clutter.ModifierType.BUTTON1_MASK |
     Clutter.ModifierType.BUTTON2_MASK | Clutter.ModifierType.BUTTON3_MASK;
@@ -78,6 +101,7 @@ export const Scene = GObject.registerClass({
         this.onCancel = null; // Escape, when set
         this.onKeyRelease = null; // (event)
         this.onPanned = null; // the view moved by a scroll (dragOnly)
+        this.onZoomedIn = null; // (view) zooming in reached 100 %
         this.onTidy = null; // T: spread windows out
         this.onWindowMoved = null; // (rootWindow) dropped after a drag
 
@@ -548,29 +572,13 @@ export const Scene = GObject.registerClass({
         this.set_cursor_type(Clutter.CursorType.GRABBING);
     }
 
-    // Pan by a scroll event: touchpads move freely, a mouse wheel scrolls
-    // up and down (sideways with Shift).
+    // Pan by a touchpad scroll. A mouse wheel never pans.
     scrollPan(event) {
-        if (event.get_flags() & Clutter.EventFlags.POINTER_EMULATED)
+        if (isWheel(event))
             return;
-        let dx = 0, dy = 0;
-        switch (event.get_scroll_direction()) {
-        case Clutter.ScrollDirection.SMOOTH:
-            [dx, dy] = event.get_scroll_delta();
-            if (event.get_scroll_source() === Clutter.ScrollSource.WHEEL) {
-                dx *= 10;
-                dy *= 10;
-            }
-            break;
-        case Clutter.ScrollDirection.UP: dy = -10; break;
-        case Clutter.ScrollDirection.DOWN: dy = 10; break;
-        case Clutter.ScrollDirection.LEFT: dx = -10; break;
-        case Clutter.ScrollDirection.RIGHT: dx = 10; break;
-        }
-        if (event.get_state() & Clutter.ModifierType.SHIFT_MASK)
-            [dx, dy] = [dy, dx];
-        this.view.x += dx * SCROLL_SPEED;
-        this.view.y += dy * SCROLL_SPEED;
+        const [dx, dy] = event.get_scroll_delta();
+        this.view.x += dx * SCROLL_SPEED / this.view.z;
+        this.view.y += dy * SCROLL_SPEED / this.view.z;
         this._update();
         this.onPanned?.();
     }
@@ -628,39 +636,14 @@ export const Scene = GObject.registerClass({
     }
 
     _onScroll(event) {
-        if (event.get_flags() & Clutter.EventFlags.POINTER_EMULATED)
-            return Clutter.EVENT_STOP;
-        this.stopAnimation();
-        const [sx, sy] = event.get_coords();
-        const ctrl = (event.get_state() & Clutter.ModifierType.CONTROL_MASK) !== 0;
-        const z = this.view.z;
-
-        switch (event.get_scroll_direction()) {
-        case Clutter.ScrollDirection.SMOOTH: {
-            const [dx, dy] = event.get_scroll_delta();
-            if (ctrl || event.get_scroll_source() === Clutter.ScrollSource.WHEEL) {
-                this._zoomAt(sx, sy, z * Math.pow(ZOOM_STEP, -dy));
-            } else {
-                this.view.x += dx * SCROLL_SPEED / z;
-                this.view.y += dy * SCROLL_SPEED / z;
-                this._update();
-            }
-            break;
-        }
-        case Clutter.ScrollDirection.UP:
-            this._zoomAt(sx, sy, z * ZOOM_STEP);
-            break;
-        case Clutter.ScrollDirection.DOWN:
-            this._zoomAt(sx, sy, z / ZOOM_STEP);
-            break;
-        case Clutter.ScrollDirection.LEFT:
-            this.view.x -= 10 * SCROLL_SPEED / z;
-            this._update();
-            break;
-        case Clutter.ScrollDirection.RIGHT:
-            this.view.x += 10 * SCROLL_SPEED / z;
-            this._update();
-            break;
+        const wheel = isWheel(event);
+        const zoomMods = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD4_MASK;
+        if (wheel || event.get_state() & zoomMods) {
+            const [sx, sy] = event.get_coords();
+            this.zoomBy(scrollZoomFactor(event), sx, sy, wheel ? WHEEL_ZOOM_MS : 0);
+        } else {
+            this.stopAnimation();
+            this.scrollPan(event);
         }
         return Clutter.EVENT_STOP;
     }
@@ -693,7 +676,7 @@ export const Scene = GObject.registerClass({
         const {x, y, z} = this.view;
         const stepX = this.width * (shift ? 0.5 : 0.2) / z;
         const stepY = this.height * (shift ? 0.5 : 0.2) / z;
-        const quick = 160;
+        const quick = KEY_ZOOM_MS;
 
         switch (sym) {
         case Clutter.KEY_Escape:
@@ -719,11 +702,11 @@ export const Scene = GObject.registerClass({
         case Clutter.KEY_plus:
         case Clutter.KEY_equal:
         case Clutter.KEY_KP_Add:
-            this.animateTo({x, y, z: clamp(z * KEY_ZOOM_STEP, MIN_ZOOM, MAX_ZOOM)}, quick);
+            this.zoomBy(KEY_ZOOM_STEP, this._center.x, this._center.y, quick);
             break;
         case Clutter.KEY_minus:
         case Clutter.KEY_KP_Subtract:
-            this.animateTo({x, y, z: clamp(z / KEY_ZOOM_STEP, MIN_ZOOM, MAX_ZOOM)}, quick);
+            this.zoomBy(1 / KEY_ZOOM_STEP, this._center.x, this._center.y, quick);
             break;
         case Clutter.KEY_0:
         case Clutter.KEY_KP_0:
@@ -736,6 +719,38 @@ export const Scene = GObject.registerClass({
             break;
         }
         return Clutter.EVENT_STOP;
+    }
+
+    // Zoom by a factor around (sx, sy). Steps add up while one is still
+    // animating. Zooming in to 100 % calls onZoomedIn, when set.
+    zoomBy(factor, sx, sy, duration, glide = this._glideLeft()) {
+        if (factor === 1)
+            return;
+        const from = this.animating ? this._to : this.view;
+        let z = clamp(from.z * factor, MIN_ZOOM, MAX_ZOOM);
+        if (factor > 1 && z > MAX_ZOOM * 0.995)
+            z = MAX_ZOOM; // steps out and back in don't multiply to exactly 1
+        const shift = 1 / from.z - 1 / z;
+        const target = {
+            x: from.x + (sx - this._center.x) * shift,
+            y: from.y + (sy - this._center.y) * shift,
+            z,
+        };
+        if (factor > 1 && z === MAX_ZOOM && this.onZoomedIn) {
+            this.onZoomedIn(target);
+            return;
+        }
+        if (glide?.size)
+            duration = Math.max(duration, WHEEL_ZOOM_MS);
+        this.animateTo(target, duration, null, glide);
+    }
+
+    // What's left of a running glide, to carry it over to the next animation.
+    _glideLeft() {
+        if (!this._glide)
+            return null;
+        const left = 1 - this._progress;
+        return new Map([...this._glide].map(([w, d]) => [w, {dx: d.dx * left, dy: d.dy * left}]));
     }
 
     // Zoom keeping the plane point under (sx, sy) where it is.
